@@ -1,0 +1,227 @@
+diff --git a/app/src/main/java/com/androidharness/app/agent/AgentEngine.kt b/app/src/main/java/com/androidharness/app/agent/AgentEngine.kt
+index 7a28808..4ff2cdc 100644
+--- a/app/src/main/java/com/androidharness/app/agent/AgentEngine.kt
++++ b/app/src/main/java/com/androidharness/app/agent/AgentEngine.kt
+@@ -773,6 +773,7 @@ class AgentEngine(
+                 stallTimeoutMs = stallWindow,
+                 firstOutputTimeoutMs = firstOutputWindow,
+                 allowRetries = allowRetries,
++                retryIndefinitely = replySettings.retryIndefinitely,
+                 retryStalls = !StreamRetrier.selfHosted(config),
+                 onTerminalFailure = { recoverableFailure = it; usageLimit = null },
+                 onLimit = { usageLimit = it },
+@@ -1340,6 +1341,7 @@ class AgentEngine(
+                     firstOutputTimeoutMs = StreamRetrier.firstOutputWindow(
+                         if (local) 600_000 else stallSettingMs(), context.options, config),
+                     allowRetries = !local,
++                    retryIndefinitely = cavemanSettings().retryIndefinitely,
+                     retryStalls = !StreamRetrier.selfHosted(config),
+                     onTerminalFailure = { recoverable = it },
+                     onLimit = { usageLimit = it },
+@@ -2412,6 +2414,7 @@ class AgentEngine(
+                 firstOutputTimeoutMs = StreamRetrier.firstOutputWindow(
+                     if (managedFallback) maxOf(stallSettingMs(), 600_000) + 10_000 else stallSettingMs(), requestOptions, config),
+                 allowRetries = !managedFallback,
++                retryIndefinitely = cavemanSettings().retryIndefinitely,
+                 retryStalls = !StreamRetrier.selfHosted(config),
+             )
+ 
+diff --git a/app/src/main/java/com/androidharness/app/agent/RetryPolicy.kt b/app/src/main/java/com/androidharness/app/agent/RetryPolicy.kt
+index 3931833..208db66 100644
+--- a/app/src/main/java/com/androidharness/app/agent/RetryPolicy.kt
++++ b/app/src/main/java/com/androidharness/app/agent/RetryPolicy.kt
+@@ -57,6 +57,11 @@ internal object RetryPolicy {
+     private val FREE_RATE_DELAYS_MS = longArrayOf(2_000, 4_000, 8_000, 12_000, 15_000, 20_000)
+     private const val MAX_FREE_RATE_DELAY_MS = 30_000L
+ 
++    /** Escalating backoff for HTTP 503 / 429 overload spikes, capped at 60s. */
++    const val OVERLOAD_RETRIES = 6
++    private val OVERLOAD_DELAYS_MS = longArrayOf(3_000, 6_000, 12_000, 25_000, 45_000, 60_000)
++    const val MAX_OVERLOAD_DELAY_MS = 60_000L
++
+     /** Waits at least as long as the gateway asked, capped so one reply cannot park the run. */
+     fun freeRateDelayMs(attempt: Int, retryAfterSeconds: Long?): Long {
+         val planned = FREE_RATE_DELAYS_MS[(attempt - 1).coerceIn(0, FREE_RATE_DELAYS_MS.lastIndex)]
+@@ -64,6 +69,18 @@ internal object RetryPolicy {
+         return maxOf(planned, asked)
+     }
+ 
++    /**
++     * Escalating backoff 3s / 6s / 12s / 25s / 45s / 60s (repeating at 60s)
++     * with +/-30% jitter. Honors Retry-After when present, capped at 60s.
++     */
++    fun overloadDelayMs(attempt: Int, retryAfterSeconds: Long?): Long {
++        val base = OVERLOAD_DELAYS_MS[(attempt - 1).coerceIn(0, OVERLOAD_DELAYS_MS.lastIndex)]
++        val jitter = (base * 0.3 * (Math.random() * 2 - 1)).toLong()
++        val planned = (base + jitter).coerceAtLeast(1_000L)
++        val asked = retryAfterSeconds?.takeIf { it > 0 }?.let { minOf(it, MAX_OVERLOAD_DELAY_MS / 1_000) * 1_000 } ?: 0
++        return maxOf(planned, asked)
++    }
++
+     /** Exponential backoff 1s / 2s / 4s with +/-30% jitter. [attempt] is 1-based. */
+     fun delayMs(attempt: Int): Long {
+         val exp = (attempt - 1).coerceIn(0, 4)
+diff --git a/app/src/main/java/com/androidharness/app/agent/StreamRetrier.kt b/app/src/main/java/com/androidharness/app/agent/StreamRetrier.kt
+index 69e82a5..29fcecd 100644
+--- a/app/src/main/java/com/androidharness/app/agent/StreamRetrier.kt
++++ b/app/src/main/java/com/androidharness/app/agent/StreamRetrier.kt
+@@ -243,6 +243,7 @@ internal object StreamRetrier {
+         stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
+         firstOutputTimeoutMs: Long = stallTimeoutMs,
+         allowRetries: Boolean = true,
++        retryIndefinitely: Boolean = false,
+         retryStalls: Boolean = true,
+         onTerminalFailure: (recoverable: Boolean) -> Unit = {},
+         /** Called with the provider's usage limit when that is what ended the request. */
+@@ -294,8 +295,15 @@ internal object StreamRetrier {
+             }
+ 
+             val freeRate = failureKind == com.androidharness.app.llm.HarnessFreeLimit.RATE_CODE
++            val overloaded = failureCode == 503 || failureCode == 429
++            val maxAttempts = when {
++                freeRate -> RetryPolicy.FREE_RATE_RETRIES
++                overloaded -> RetryPolicy.OVERLOAD_RETRIES
++                else -> RetryPolicy.MAX_RETRIES
++            }
++            val underLimit = retryIndefinitely || attempt < maxAttempts
+             val retryable = allowRetries && retryAllowed && failure != null &&
+-                attempt < (if (freeRate) RetryPolicy.FREE_RATE_RETRIES else RetryPolicy.MAX_RETRIES) &&
++                underLimit &&
+                 !hasOutput() &&
+                 RetryPolicy.isRetryable(cause, failure, failureCode)
+             if (!retryable) {
+@@ -305,7 +313,11 @@ internal object StreamRetrier {
+             }
+ 
+             attempt++
+-            val delayMs = if (freeRate) RetryPolicy.freeRateDelayMs(attempt, retryAfterSeconds) else RetryPolicy.delayMs(attempt)
++            val delayMs = when {
++                freeRate -> RetryPolicy.freeRateDelayMs(attempt, retryAfterSeconds)
++                overloaded -> RetryPolicy.overloadDelayMs(attempt, retryAfterSeconds)
++                else -> RetryPolicy.delayMs(attempt)
++            }
+             // The free-limit notice also says "Try again in N seconds"; the status line already counts down.
+             emitEvent(AgentEvent.Retrying(attempt, delayMs, retryReason(if (freeRate) failure.orEmpty().lineSequence().first() else failure)))
+             sleep(delayMs)
+diff --git a/app/src/main/java/com/androidharness/app/data/SettingsRepository.kt b/app/src/main/java/com/androidharness/app/data/SettingsRepository.kt
+index 3e422e5..99b3e41 100644
+--- a/app/src/main/java/com/androidharness/app/data/SettingsRepository.kt
++++ b/app/src/main/java/com/androidharness/app/data/SettingsRepository.kt
+@@ -246,6 +246,8 @@ data class AppSettings(
+     val storageAccessCards: Boolean = true,
+     /** Seconds a stream may stay silent before the run pauses with a stall error. */
+     val streamStallTimeoutSeconds: Int = com.androidharness.app.agent.StreamRetrier.DEFAULT_STALL_TIMEOUT_SECONDS,
++    /** Keep retrying transient errors (503, 429, network drops) indefinitely instead of pausing the task. */
++    val retryIndefinitely: Boolean = false,
+     /**
+      * For models whose server holds a tool call back until it is finished, ask
+      * for file contents as streamed reply text so the write shows live.
+@@ -503,6 +505,7 @@ class SettingsRepository(private val context: Context) {
+         val SUBAGENTS_ENABLED = booleanPreferencesKey("subagents_enabled")
+         val STORAGE_ACCESS_CARDS = booleanPreferencesKey("storage_access_cards")
+         val STREAM_STALL_TIMEOUT_SECONDS = intPreferencesKey("stream_stall_timeout_seconds")
++        val RETRY_INDEFINITELY = booleanPreferencesKey("retry_indefinitely")
+         val STREAM_FILE_WRITES_AS_TEXT = booleanPreferencesKey("stream_file_writes_as_text")
+         val DEFER_TOOLS = booleanPreferencesKey("defer_tools")
+         val COMPONENTS_ON_DEMAND = booleanPreferencesKey("components_on_demand")
+@@ -684,6 +687,7 @@ class SettingsRepository(private val context: Context) {
+             storageAccessCards = prefs[Keys.STORAGE_ACCESS_CARDS] ?: true,
+             streamStallTimeoutSeconds = prefs[Keys.STREAM_STALL_TIMEOUT_SECONDS]
+                 ?: com.androidharness.app.agent.StreamRetrier.DEFAULT_STALL_TIMEOUT_SECONDS,
++            retryIndefinitely = prefs[Keys.RETRY_INDEFINITELY] ?: false,
+             streamFileWritesAsText = prefs[Keys.STREAM_FILE_WRITES_AS_TEXT] ?: true,
+             deferTools = prefs[Keys.DEFER_TOOLS] ?: true,
+             componentsOnDemand = prefs[Keys.COMPONENTS_ON_DEMAND] ?: true,
+@@ -810,6 +814,7 @@ class SettingsRepository(private val context: Context) {
+             p[Keys.SUBAGENTS_ENABLED] = s.subagentsEnabled
+             p[Keys.STORAGE_ACCESS_CARDS] = s.storageAccessCards
+             p[Keys.STREAM_STALL_TIMEOUT_SECONDS] = s.streamStallTimeoutSeconds
++            p[Keys.RETRY_INDEFINITELY] = s.retryIndefinitely
+             p[Keys.STREAM_FILE_WRITES_AS_TEXT] = s.streamFileWritesAsText
+             p[Keys.DEFER_TOOLS] = s.deferTools
+             p[Keys.COMPONENTS_ON_DEMAND] = s.componentsOnDemand
+@@ -902,6 +907,10 @@ class SettingsRepository(private val context: Context) {
+         }
+     }
+ 
++    suspend fun setRetryIndefinitely(enabled: Boolean) {
++        context.settingsStore.edit { it[Keys.RETRY_INDEFINITELY] = enabled }
++    }
++
+     suspend fun setStreamFileWritesAsText(enabled: Boolean) {
+         context.settingsStore.edit { it[Keys.STREAM_FILE_WRITES_AS_TEXT] = enabled }
+     }
+diff --git a/app/src/main/java/com/androidharness/app/ui/settings/AgentBehaviorSection.kt b/app/src/main/java/com/androidharness/app/ui/settings/AgentBehaviorSection.kt
+index 82c3e6c..9a2fcad 100644
+--- a/app/src/main/java/com/androidharness/app/ui/settings/AgentBehaviorSection.kt
++++ b/app/src/main/java/com/androidharness/app/ui/settings/AgentBehaviorSection.kt
+@@ -103,6 +103,7 @@ internal fun AgentBehaviorSection(
+     onResumePrompt: (String) -> Unit = {},
+     onAgentSettingsAccess: (AgentSettingsAccess) -> Unit = {},
+     onStallTimeout: (Int) -> Unit = {},
++    onRetryIndefinitely: (Boolean) -> Unit = {},
+     onStreamFileWrites: (Boolean) -> Unit = {},
+     onDeferTools: (Boolean) -> Unit = {},
+     onComponentsOnDemand: (Boolean) -> Unit = {},
+@@ -183,6 +184,21 @@ internal fun AgentBehaviorSection(
+                 )
+             }
+             BehaviorDivider()
++            SettingsAnchor(R.string.retry_indefinitely_title) {
++                Row(
++                    Modifier.fillMaxWidth().clickable(role = Role.Switch) { onRetryIndefinitely(!settings.retryIndefinitely) }.padding(16.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                    horizontalArrangement = Arrangement.spacedBy(12.dp),
++                ) {
++                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                        Text(stringResource(R.string.retry_indefinitely_title), style = MaterialTheme.typography.titleSmall)
++                        Text(stringResource(R.string.retry_indefinitely_desc), style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant)
++                    }
++                    Switch(checked = settings.retryIndefinitely, onCheckedChange = null)
++                }
++            }
++            BehaviorDivider()
+             SettingsAnchor(R.string.stream_writes_title) {
+                 Row(
+                     Modifier.fillMaxWidth().clickable(role = Role.Switch) { onStreamFileWrites(!settings.streamFileWritesAsText) }.padding(16.dp),
+diff --git a/app/src/main/java/com/androidharness/app/ui/settings/AgentSettingsCatalog.kt b/app/src/main/java/com/androidharness/app/ui/settings/AgentSettingsCatalog.kt
+index a685272..ea5ba76 100644
+--- a/app/src/main/java/com/androidharness/app/ui/settings/AgentSettingsCatalog.kt
++++ b/app/src/main/java/com/androidharness/app/ui/settings/AgentSettingsCatalog.kt
+@@ -334,6 +334,10 @@ internal object AgentSettingsCatalog {
+             read = { it.streamStallTimeoutSeconds.toString() },
+             write = { r, v -> r.setStreamStallTimeoutSeconds(v.toInt().let { n ->
+                 if (n == com.androidharness.app.agent.StreamRetrier.STALL_TIMEOUT_NEVER) n else n.coerceAtLeast(com.androidharness.app.agent.StreamRetrier.MIN_STALL_TIMEOUT_SECONDS) }) }),
++        AgentSetting("retry_indefinitely", R.string.retry_indefinitely_title, SettingsPage.AGENT, SettingKind.Toggle,
++            "Keep retrying transient errors (503, 429, network drops) with escalating backoff up to 60s instead of pausing the task.",
++            R.string.retry_indefinitely_title, "retry indefinitely 503 overload pause resume forever overnight",
++            read = { it.retryIndefinitely.toString() }, write = { r, v -> r.setRetryIndefinitely(bool(v)) }),
+         AgentSetting("stream_file_writes_as_text", R.string.stream_writes_title, SettingsPage.AGENT, SettingKind.Toggle,
+             "Ask models to stream large file writes as text so they show up live and do not stall.",
+             R.string.stream_writes_title, "stream file writes text large files live stall",
+diff --git a/app/src/main/java/com/androidharness/app/ui/settings/SettingsScreen.kt b/app/src/main/java/com/androidharness/app/ui/settings/SettingsScreen.kt
+index a576c64..aec5416 100644
+--- a/app/src/main/java/com/androidharness/app/ui/settings/SettingsScreen.kt
++++ b/app/src/main/java/com/androidharness/app/ui/settings/SettingsScreen.kt
+@@ -2081,6 +2081,7 @@ private fun AgentSection(
+         onAutoContinueQuestions = { scope.launch { container.settings.setAutoContinueQuestions(it) } },
+         onAgentSettingsAccess = { scope.launch { container.settings.setAgentSettingsAccess(it) } },
+         onStallTimeout = { scope.launch { container.settings.setStreamStallTimeoutSeconds(it) } },
++        onRetryIndefinitely = { scope.launch { container.settings.setRetryIndefinitely(it) } },
+         onStreamFileWrites = { scope.launch { container.settings.setStreamFileWritesAsText(it) } },
+         onDeferTools = { scope.launch { container.settings.setDeferTools(it) } },
+         onComponentsOnDemand = { scope.launch { container.settings.setComponentsOnDemand(it) } },
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f53f544..c028f5b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1385,6 +1385,8 @@
+     <string name="stall_timeout_range">Between 0.5 and 60 minutes</string>
+     <string name="stall_timeout_wait_longer">Wait longer</string>
+     <string name="stall_timeout_save_resume">Save and resume</string>
++    <string name="retry_indefinitely_title">Retry transient errors indefinitely</string>
++    <string name="retry_indefinitely_desc">Keep retrying 503, rate-limit, and network errors with backoff up to 60s instead of pausing the task. Stop the task manually to cancel.</string>
+     <string name="stream_writes_title">Stream file writes as text</string>
+     <string name="stream_writes_desc">Some servers, including several NVIDIA models, only send a file write once it is finished. For those models the agent writes the file into its reply instead, so you can watch it being written.</string>
+     <string name="defer_tools_title">Load tools when needed</string>
