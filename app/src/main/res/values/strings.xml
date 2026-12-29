@@ -1385,8 +1385,8 @@
     <string name="stall_timeout_range">Between 0.5 and 60 minutes</string>
     <string name="stall_timeout_wait_longer">Wait longer</string>
     <string name="stall_timeout_save_resume">Save and resume</string>
-    <string name="retry_indefinitely_title">Retry transient errors indefinitely</string>
-    <string name="retry_indefinitely_desc">Keep retrying 503, rate-limit, and network errors with backoff up to 60s instead of pausing the task. Stop the task manually to cancel.</string>
+    <string name="retry_indefinitely_title" translatable="false">Retry transient errors indefinitely</string>
+    <string name="retry_indefinitely_desc" translatable="false">Keep retrying 503, rate-limit, and network errors with backoff up to 60s instead of pausing the task. Stop the task manually to cancel.</string>
     <string name="stream_writes_title">Stream file writes as text</string>
     <string name="stream_writes_desc">Some servers, including several NVIDIA models, only send a file write once it is finished. For those models the agent writes the file into its reply instead, so you can watch it being written.</string>
     <string name="defer_tools_title">Load tools when needed</string>
