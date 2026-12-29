@@ -295,7 +295,7 @@ internal object StreamRetrier {
             }
 
             val freeRate = failureKind == com.androidharness.app.llm.HarnessFreeLimit.RATE_CODE
-            val overloaded = failureCode == 503 || failureCode == 429
+            val overloaded = failureCode == 503 || (retryIndefinitely && failureCode == 429)
             val maxAttempts = when {
                 freeRate -> RetryPolicy.FREE_RATE_RETRIES
                 overloaded -> RetryPolicy.OVERLOAD_RETRIES
