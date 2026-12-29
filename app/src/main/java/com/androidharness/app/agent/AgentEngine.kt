@@ -773,6 +773,7 @@ class AgentEngine(
                 stallTimeoutMs = stallWindow,
                 firstOutputTimeoutMs = firstOutputWindow,
                 allowRetries = allowRetries,
+                retryIndefinitely = replySettings.retryIndefinitely,
                 retryStalls = !StreamRetrier.selfHosted(config),
                 onTerminalFailure = { recoverableFailure = it; usageLimit = null },
                 onLimit = { usageLimit = it },
@@ -1340,6 +1341,7 @@ class AgentEngine(
                     firstOutputTimeoutMs = StreamRetrier.firstOutputWindow(
                         if (local) 600_000 else stallSettingMs(), context.options, config),
                     allowRetries = !local,
+                    retryIndefinitely = cavemanSettings().retryIndefinitely,
                     retryStalls = !StreamRetrier.selfHosted(config),
                     onTerminalFailure = { recoverable = it },
                     onLimit = { usageLimit = it },
@@ -2412,6 +2414,7 @@ class AgentEngine(
                 firstOutputTimeoutMs = StreamRetrier.firstOutputWindow(
                     if (managedFallback) maxOf(stallSettingMs(), 600_000) + 10_000 else stallSettingMs(), requestOptions, config),
                 allowRetries = !managedFallback,
+                retryIndefinitely = cavemanSettings().retryIndefinitely,
                 retryStalls = !StreamRetrier.selfHosted(config),
             )
 

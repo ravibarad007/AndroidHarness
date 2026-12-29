@@ -2081,6 +2081,7 @@ private fun AgentSection(
         onAutoContinueQuestions = { scope.launch { container.settings.setAutoContinueQuestions(it) } },
         onAgentSettingsAccess = { scope.launch { container.settings.setAgentSettingsAccess(it) } },
         onStallTimeout = { scope.launch { container.settings.setStreamStallTimeoutSeconds(it) } },
+        onRetryIndefinitely = { scope.launch { container.settings.setRetryIndefinitely(it) } },
         onStreamFileWrites = { scope.launch { container.settings.setStreamFileWritesAsText(it) } },
         onDeferTools = { scope.launch { container.settings.setDeferTools(it) } },
         onComponentsOnDemand = { scope.launch { container.settings.setComponentsOnDemand(it) } },

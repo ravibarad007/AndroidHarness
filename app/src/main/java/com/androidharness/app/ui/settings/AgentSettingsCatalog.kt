@@ -334,6 +334,10 @@ internal object AgentSettingsCatalog {
             read = { it.streamStallTimeoutSeconds.toString() },
             write = { r, v -> r.setStreamStallTimeoutSeconds(v.toInt().let { n ->
                 if (n == com.androidharness.app.agent.StreamRetrier.STALL_TIMEOUT_NEVER) n else n.coerceAtLeast(com.androidharness.app.agent.StreamRetrier.MIN_STALL_TIMEOUT_SECONDS) }) }),
+        AgentSetting("retry_indefinitely", R.string.retry_indefinitely_title, SettingsPage.AGENT, SettingKind.Toggle,
+            "Keep retrying transient errors (503, 429, network drops) with escalating backoff up to 60s instead of pausing the task.",
+            R.string.retry_indefinitely_title, "retry indefinitely 503 overload pause resume forever overnight",
+            read = { it.retryIndefinitely.toString() }, write = { r, v -> r.setRetryIndefinitely(bool(v)) }),
         AgentSetting("stream_file_writes_as_text", R.string.stream_writes_title, SettingsPage.AGENT, SettingKind.Toggle,
             "Ask models to stream large file writes as text so they show up live and do not stall.",
             R.string.stream_writes_title, "stream file writes text large files live stall",

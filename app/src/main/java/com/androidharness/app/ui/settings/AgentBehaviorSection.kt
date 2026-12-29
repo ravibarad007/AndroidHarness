@@ -103,6 +103,7 @@ internal fun AgentBehaviorSection(
     onResumePrompt: (String) -> Unit = {},
     onAgentSettingsAccess: (AgentSettingsAccess) -> Unit = {},
     onStallTimeout: (Int) -> Unit = {},
+    onRetryIndefinitely: (Boolean) -> Unit = {},
     onStreamFileWrites: (Boolean) -> Unit = {},
     onDeferTools: (Boolean) -> Unit = {},
     onComponentsOnDemand: (Boolean) -> Unit = {},
@@ -181,6 +182,21 @@ internal fun AgentBehaviorSection(
                     description = stringResource(R.string.stall_timeout_subtitle),
                     onClick = { editStallTimeout = true },
                 )
+            }
+            BehaviorDivider()
+            SettingsAnchor(R.string.retry_indefinitely_title) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(role = Role.Switch) { onRetryIndefinitely(!settings.retryIndefinitely) }.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(stringResource(R.string.retry_indefinitely_title), style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(R.string.retry_indefinitely_desc), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = settings.retryIndefinitely, onCheckedChange = null)
+                }
             }
             BehaviorDivider()
             SettingsAnchor(R.string.stream_writes_title) {

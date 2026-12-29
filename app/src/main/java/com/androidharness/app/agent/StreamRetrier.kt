@@ -243,6 +243,7 @@ internal object StreamRetrier {
         stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
         firstOutputTimeoutMs: Long = stallTimeoutMs,
         allowRetries: Boolean = true,
+        retryIndefinitely: Boolean = false,
         retryStalls: Boolean = true,
         onTerminalFailure: (recoverable: Boolean) -> Unit = {},
         /** Called with the provider's usage limit when that is what ended the request. */
@@ -294,8 +295,15 @@ internal object StreamRetrier {
             }
 
             val freeRate = failureKind == com.androidharness.app.llm.HarnessFreeLimit.RATE_CODE
+            val overloaded = failureCode == 503 || failureCode == 429
+            val maxAttempts = when {
+                freeRate -> RetryPolicy.FREE_RATE_RETRIES
+                overloaded -> RetryPolicy.OVERLOAD_RETRIES
+                else -> RetryPolicy.MAX_RETRIES
+            }
+            val underLimit = retryIndefinitely || attempt < maxAttempts
             val retryable = allowRetries && retryAllowed && failure != null &&
-                attempt < (if (freeRate) RetryPolicy.FREE_RATE_RETRIES else RetryPolicy.MAX_RETRIES) &&
+                underLimit &&
                 !hasOutput() &&
                 RetryPolicy.isRetryable(cause, failure, failureCode)
             if (!retryable) {
@@ -305,7 +313,11 @@ internal object StreamRetrier {
             }
 
             attempt++
-            val delayMs = if (freeRate) RetryPolicy.freeRateDelayMs(attempt, retryAfterSeconds) else RetryPolicy.delayMs(attempt)
+            val delayMs = when {
+                freeRate -> RetryPolicy.freeRateDelayMs(attempt, retryAfterSeconds)
+                overloaded -> RetryPolicy.overloadDelayMs(attempt, retryAfterSeconds)
+                else -> RetryPolicy.delayMs(attempt)
+            }
             // The free-limit notice also says "Try again in N seconds"; the status line already counts down.
             emitEvent(AgentEvent.Retrying(attempt, delayMs, retryReason(if (freeRate) failure.orEmpty().lineSequence().first() else failure)))
             sleep(delayMs)

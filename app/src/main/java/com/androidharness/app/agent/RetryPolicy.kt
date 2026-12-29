@@ -57,10 +57,27 @@ internal object RetryPolicy {
     private val FREE_RATE_DELAYS_MS = longArrayOf(2_000, 4_000, 8_000, 12_000, 15_000, 20_000)
     private const val MAX_FREE_RATE_DELAY_MS = 30_000L
 
+    /** Escalating backoff for HTTP 503 / 429 overload spikes, capped at 60s. */
+    const val OVERLOAD_RETRIES = 6
+    private val OVERLOAD_DELAYS_MS = longArrayOf(3_000, 6_000, 12_000, 25_000, 45_000, 60_000)
+    const val MAX_OVERLOAD_DELAY_MS = 60_000L
+
     /** Waits at least as long as the gateway asked, capped so one reply cannot park the run. */
     fun freeRateDelayMs(attempt: Int, retryAfterSeconds: Long?): Long {
         val planned = FREE_RATE_DELAYS_MS[(attempt - 1).coerceIn(0, FREE_RATE_DELAYS_MS.lastIndex)]
         val asked = retryAfterSeconds?.takeIf { it > 0 }?.let { minOf(it, MAX_FREE_RATE_DELAY_MS / 1_000) * 1_000 } ?: 0
+        return maxOf(planned, asked)
+    }
+
+    /**
+     * Escalating backoff 3s / 6s / 12s / 25s / 45s / 60s (repeating at 60s)
+     * with +/-30% jitter. Honors Retry-After when present, capped at 60s.
+     */
+    fun overloadDelayMs(attempt: Int, retryAfterSeconds: Long?): Long {
+        val base = OVERLOAD_DELAYS_MS[(attempt - 1).coerceIn(0, OVERLOAD_DELAYS_MS.lastIndex)]
+        val jitter = (base * 0.3 * (Math.random() * 2 - 1)).toLong()
+        val planned = (base + jitter).coerceAtLeast(1_000L)
+        val asked = retryAfterSeconds?.takeIf { it > 0 }?.let { minOf(it, MAX_OVERLOAD_DELAY_MS / 1_000) * 1_000 } ?: 0
         return maxOf(planned, asked)
     }
 

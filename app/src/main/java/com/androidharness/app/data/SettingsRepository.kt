@@ -246,6 +246,8 @@ data class AppSettings(
     val storageAccessCards: Boolean = true,
     /** Seconds a stream may stay silent before the run pauses with a stall error. */
     val streamStallTimeoutSeconds: Int = com.androidharness.app.agent.StreamRetrier.DEFAULT_STALL_TIMEOUT_SECONDS,
+    /** Keep retrying transient errors (503, 429, network drops) indefinitely instead of pausing the task. */
+    val retryIndefinitely: Boolean = false,
     /**
      * For models whose server holds a tool call back until it is finished, ask
      * for file contents as streamed reply text so the write shows live.
@@ -503,6 +505,7 @@ class SettingsRepository(private val context: Context) {
         val SUBAGENTS_ENABLED = booleanPreferencesKey("subagents_enabled")
         val STORAGE_ACCESS_CARDS = booleanPreferencesKey("storage_access_cards")
         val STREAM_STALL_TIMEOUT_SECONDS = intPreferencesKey("stream_stall_timeout_seconds")
+        val RETRY_INDEFINITELY = booleanPreferencesKey("retry_indefinitely")
         val STREAM_FILE_WRITES_AS_TEXT = booleanPreferencesKey("stream_file_writes_as_text")
         val DEFER_TOOLS = booleanPreferencesKey("defer_tools")
         val COMPONENTS_ON_DEMAND = booleanPreferencesKey("components_on_demand")
@@ -684,6 +687,7 @@ class SettingsRepository(private val context: Context) {
             storageAccessCards = prefs[Keys.STORAGE_ACCESS_CARDS] ?: true,
             streamStallTimeoutSeconds = prefs[Keys.STREAM_STALL_TIMEOUT_SECONDS]
                 ?: com.androidharness.app.agent.StreamRetrier.DEFAULT_STALL_TIMEOUT_SECONDS,
+            retryIndefinitely = prefs[Keys.RETRY_INDEFINITELY] ?: false,
             streamFileWritesAsText = prefs[Keys.STREAM_FILE_WRITES_AS_TEXT] ?: true,
             deferTools = prefs[Keys.DEFER_TOOLS] ?: true,
             componentsOnDemand = prefs[Keys.COMPONENTS_ON_DEMAND] ?: true,
@@ -810,6 +814,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.SUBAGENTS_ENABLED] = s.subagentsEnabled
             p[Keys.STORAGE_ACCESS_CARDS] = s.storageAccessCards
             p[Keys.STREAM_STALL_TIMEOUT_SECONDS] = s.streamStallTimeoutSeconds
+            p[Keys.RETRY_INDEFINITELY] = s.retryIndefinitely
             p[Keys.STREAM_FILE_WRITES_AS_TEXT] = s.streamFileWritesAsText
             p[Keys.DEFER_TOOLS] = s.deferTools
             p[Keys.COMPONENTS_ON_DEMAND] = s.componentsOnDemand
@@ -900,6 +905,10 @@ class SettingsRepository(private val context: Context) {
                     com.androidharness.app.agent.StreamRetrier.MIN_STALL_TIMEOUT_SECONDS,
                     com.androidharness.app.agent.StreamRetrier.MAX_STALL_TIMEOUT_SECONDS)
         }
+    }
+
+    suspend fun setRetryIndefinitely(enabled: Boolean) {
+        context.settingsStore.edit { it[Keys.RETRY_INDEFINITELY] = enabled }
     }
 
     suspend fun setStreamFileWritesAsText(enabled: Boolean) {
